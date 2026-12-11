@@ -435,6 +435,29 @@ Freebie Guy blocked the parser (HTTP 403 on all three pages, confirmed
 twice) and Kart.deals rate-limited it (HTTP 429); the feed ships
 without them this run and the harness records the blocks. The DG penny
 list is still covered by seven other sources.
+Re-run 2026-12-10 (v16 — 2,116 items, parser run 2026-12-11T04:12Z):
+Freebie Guy is unblocked again (124 items). RetailShout is the one now
+blocked — HTTP 403 on all three pages, because it sits behind Cloudflare
+and Cloudflare 403s the GitHub Actions runners (same pages answer 200
+elsewhere, same user agent — verified Dec 10). The DG penny list is
+still covered by seven other sources, but the Dollar Tree penny list
+has no other source, so this run carries 0 DT pennies. Fix, shipping
+with this run's harness update: a blocked RetailShout penny-list fetch
+falls back to the free Jina reader proxy (`https://r.jina.ai/<url>`),
+which returns the page as markdown — the new `parse_retailshout_md`
+reads the same fields (name, penny date, was-price, SKU/UPC, photo;
+134 DT items and 50 DG items on the live pages, matching the old HTML
+yield exactly). A failed fallback is still recorded as failed. Brad's
+Deals returned ok/0 this run while the parser still reads its homepage
+fine live — the homepage intermittently serves a challenge shell — so
+the harness now unit-tests the Brad's selector instead of requiring
+live items. Kart.deals is still 429. The harness also now freezes
+"today" at 2026-11-25 (its fixture date) so date-sensitive checks stop
+decaying, and the Penny Hunter briefing fixture is vendored at
+`test/fixtures/ph-latest.json` (upstream's latest briefing is still the
+Oct 3 one — the project looks dormant, last commit Apr 28, 2026 — so
+the weekly feed carries the app and the briefing's 53 unique UPCs are
+a bonus, with the stale banner doing its job).
 
 ### Penny lists (Dollar General $0.01)
 

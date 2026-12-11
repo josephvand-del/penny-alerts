@@ -514,6 +514,63 @@ def parse_retailshout(html_text: str, retailer: str = "dollar-general",
     return items
 
 
+def parse_retailshout_md(text: str, retailer: str = "dollar-general"):
+    """RetailShout penny lists as rendered by the Jina reader proxy
+    (markdown fallback when Cloudflare 403s the direct fetch — see
+    run_source). Same item fields as parse_retailshout: each item is a
+    '#### Name' heading followed by a penny-date line ('Penny Date:'
+    on DG, 'Date Pennied:' on DT), an optional was-price line ('Was
+    ~~$6.00~~ → now **$0.01**', DT only — DG cards carry no was-price),
+    a 'SKU: N · UPC: N' line, and the card photo as a markdown image.
+    Headings without a UPC (section headers, intro) are skipped; a
+    plain '[Video N](...)' link is not an image and is ignored."""
+    items = []
+    seen = set()
+    # Split on item headings; the reader's title/URL/intro block sits
+    # before the first heading and is skipped with it.
+    blocks = re.split(r"(?m)^####\s+", text)
+    for block in blocks[1:]:
+        lines = block.splitlines()
+        if not lines:
+            continue
+        name = clean(lines[0])
+        body = "\n".join(lines[1:])
+        upc_m = re.search(r"UPC:\s*(\d{11,13})", body)
+        if not upc_m:
+            continue
+        upc = normalize_upc(upc_m.group(1))
+        if upc in seen:
+            continue
+        seen.add(upc)
+        date_m = re.search(r"((?:Penny Date|Date Pennied):\s*.+)", body)
+        date_text = clean(date_m.group(1).replace("*", "")) if date_m else ""
+        list_date = parse_list_date(date_text)
+        was = ""
+        was_m = re.search(r"[Ww]as\s*~~?\$([\d,]+(?:\.\d{2})?)", body)
+        if was_m:
+            try:
+                was = f"${float(was_m.group(1).replace(',', '')):.2f}"
+            except ValueError:
+                was = ""
+        sku_m = re.search(r"SKU:\s*([\d\-]+)", body)
+        note = date_text
+        if sku_m:
+            sku_note = f"SKU {sku_m.group(1)}"
+            note = (note + f" · {sku_note}") if note else sku_note
+        img = ""
+        img_m = re.search(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", body)
+        if img_m:
+            img = clean_image_url(img_m.group(1),
+                                  "https://retailshout.com/")
+        it = make_item(name, retailer, "retailshout.com",
+                       kind="penny", upc=upc, price="$0.01", was=was,
+                       image=img, list_date=list_date)
+        if note:
+            it["note"] = note
+        items.append(it)
+    return items
+
+
 def parse_ppm_table(html_text: str, list_date: str = ""):
     """PennyPinchinMom: a table, one row per item — name | UPC.
     list_date is the date in the page title (e.g. 11/24/2026)."""
@@ -2503,6 +2560,34 @@ def run_source(client: httpx.Client, key: str, name: str, url: str, kind: str):
     try:
         body, err = safe_get(client, url)
         if body is None:
+            # RetailShout sits behind Cloudflare, which 403s GitHub
+            # Actions runners (datacenter IPs) while the same pages
+            # answer 200 elsewhere (verified Dec 10, 2026: the runner
+            # got HTTP 403 on all three RetailShout fetches; this VM
+            # got 200 on the same URLs with the same user agent). The
+            # two penny lists are worth a second path — the Dollar Tree
+            # list has no other source at all — so a blocked direct
+            # fetch falls back to the free Jina reader proxy, which
+            # returns the page as markdown (same item fields: name,
+            # penny date, was-price, SKU/UPC, photo). A fallback that
+            # yields nothing is still recorded as failed, honestly.
+            if key in ("retailshout-dg", "retailshout-dt"):
+                md_body, _md_err = safe_get(
+                    client, "https://r.jina.ai/" + url)
+                if md_body is not None:
+                    if key == "retailshout-dg":
+                        items = parse_retailshout_md(md_body)
+                    else:
+                        items = parse_retailshout_md(
+                            md_body, retailer="dollar-tree")
+                    if items:
+                        return items, {
+                            "name": name, "url": url, "status": "ok",
+                            "item_count": len(items),
+                            "note": ("direct fetch blocked (" +
+                                     (err or "fetch failed") +
+                                     "); fetched via text-reader "
+                                     "fallback")}
             status = "blocked" if err and "blocked" in err else "failed"
             return [], {"name": name, "url": url, "status": status,
                         "item_count": 0, "note": err or "fetch failed"}
